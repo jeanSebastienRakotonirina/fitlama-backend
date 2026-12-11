@@ -26,7 +26,7 @@ router.get('/check-limit', authMiddleware(), async (req, res) => {
   }
 });
 
-// Génération du plan – avec Google Gemini (compatibilité OpenAI)
+// Génération du plan – via OpenRouter (API compatible OpenAI)
 router.post('/generate', authMiddleware(), async (req, res) => {
   const { type, profile } = req.body;
 
@@ -56,7 +56,7 @@ router.post('/generate', authMiddleware(), async (req, res) => {
       });
     }
 
-    // Prompts (très similaires, mais optimisés pour Gemini – il suit bien les instructions strictes)
+    // Prompts stricts pour forcer un JSON propre
     const fitnessPrompt = `Génère UNIQUEMENT un JSON valide, sans aucun texte avant ou après, sans markdown, sans \`\`\`.
 Plan d'entraînement hebdomadaire sur exactement 7 jours pour ${age} ans, ${taille} cm, ${poids} kg, objectif : ${goal || 'général'}, niveau : ${level || 'débutant'}.
 Noms de jours obligatoirement : Lundi, Mardi, Mercredi, Jeudi, Vendredi, Samedi, Dimanche.
@@ -90,26 +90,33 @@ Toujours 3 repas par jour. calories entier. portion courte. JSON complet.`;
 
     const prompt = type === 'fitness' ? fitnessPrompt : nutritionPrompt;
 
+    // OpenRouter – endpoint OpenAI-compatible
+    // Modèle gratuit par défaut (changeable via OPENROUTER_MODEL)
+    // Exemples gratuits : google/gemma-4-31b-it:free , nvidia/nemotron-3-ultra-550b-a55b:free
+    const model = process.env.OPENROUTER_MODEL || 'google/gemma-4-31b-it:free';
+
     const response = await axios.post(
-      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      'https://openrouter.ai/api/v1/chat/completions',
       {
-        model: process.env.GEMINI_MODEL || 'gemini-2.0-flash',  // ← change ici si besoin (gemini-2.5-flash, etc.)
+        model,
         messages: [{ role: 'user', content: prompt }],
         temperature: 0.2,
-        max_tokens: 3200,           // Gemini tolère bien plus → on monte un peu
+        max_tokens: 3200,
         top_p: 0.95
       },
       {
         headers: {
-          Authorization: `Bearer ${process.env.GEMINI_API_KEY}`,
-          'Content-Type': 'application/json'
+          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.FRONTEND_URL || 'http://localhost:3000',
+          'X-Title': 'Fitlama'
         }
       }
     );
 
     let content = response.data.choices[0].message.content?.trim() || '';
 
-    // Nettoyage (Gemini est souvent propre, mais on garde la robustesse)
+    // Nettoyage robuste (certains modèles ajoutent encore des fences)
     content = content
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
@@ -122,12 +129,12 @@ Toujours 3 repas par jour. calories entier. portion courte. JSON complet.`;
     try {
       planData = JSON.parse(content);
     } catch (parseError) {
-      console.error('[GEMINI PARSE ERROR]', parseError.message);
+      console.error('[OPENROUTER PARSE ERROR]', parseError.message);
       console.error('Position:', parseError.message.match(/position (\d+)/)?.[1] || 'inconnue');
       console.error('Contenu brut (1200 premiers):', content.substring(0, 1200) + '...');
 
       return res.status(503).json({
-        message: 'Gemini n’a pas retourné un JSON valide. Réessayez plus tard.',
+        message: 'Le modèle n’a pas retourné un JSON valide. Réessayez plus tard.',
         debug: process.env.NODE_ENV === 'development' ? { preview: content.substring(0, 600) } : undefined
       });
     }
@@ -170,10 +177,10 @@ Toujours 3 repas par jour. calories entier. portion courte. JSON complet.`;
     res.json(plan);
 
   } catch (err) {
-    console.error('Erreur génération plan (Gemini):', err?.response?.data || err.message);
+    console.error('Erreur génération plan (OpenRouter):', err?.response?.data || err.message);
     const status = err.response?.status || 500;
     res.status(status).json({
-      message: status === 429 ? 'Limite Gemini atteinte' : 'Erreur lors de la génération',
+      message: status === 429 ? 'Limite OpenRouter atteinte' : 'Erreur lors de la génération',
       error: err.message
     });
   }
